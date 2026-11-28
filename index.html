@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>بركة الكوي</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b5e86; }
+  canvas { display: block; position: fixed; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+  #hint {
+    position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%);
+    font: 500 15px/1.4 "Segoe UI", Tahoma, sans-serif; color: #fff;
+    background: rgba(0, 40, 60, .35); backdrop-filter: blur(6px);
+    padding: 8px 18px; border-radius: 999px; pointer-events: none;
+    transition: opacity 1.2s; letter-spacing: .2px;
+  }
+  #panel {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 5;
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center;
+    font: 500 14px "Segoe UI", Tahoma, sans-serif;
+    background: rgba(0, 40, 60, .38); backdrop-filter: blur(8px);
+    padding: 8px 10px; border-radius: 16px; color: #fff; max-width: 94vw;
+  }
+  #panel button, #panel label {
+    font: inherit; color: #fff; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.25);
+    padding: 7px 14px; border-radius: 999px; cursor: pointer; transition: background .2s;
+  }
+  #panel button:hover, #panel label:hover { background: rgba(255,255,255,.26); }
+  #panel button.on { background: #f48fb8; border-color: #f48fb8; }
+  #file { display: none; }
+  #meter { width: 70px; height: 6px; border-radius: 3px; background: rgba(255,255,255,.2); overflow: hidden; }
+  #meter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg,#ffd23f,#f48fb8); }
+  #status { font-size: 12px; opacity: .8; }
+</style>
+</head>
+<body>
+<canvas id="water"></canvas>
+<canvas id="pond"></canvas>
+<div id="panel">
+  <label for="file">🎵 اختار أغنية</label>
+  <input type="file" id="file" accept="audio/*">
+  <button id="play" hidden>⏸</button>
+  <button id="mic">🎤 الميكروفون</button>
+  <button id="tab">🔊 صوت من تبويب تاني</button>
+  <div id="meter"><i></i></div>
+  <span id="status">شغّل أغنية والسمك هيرقص</span>
+</div>
+<div id="hint">اضغط في أي مكان لإطعام الأسماك 🐟</div>
+<script>
+const water = document.getElementById('water');
+const wctx = water.getContext('2d');
+const cv = document.getElementById('pond');
+const ctx = cv.getContext('2d');
+let W, H, DPR;
+
+// ---------- Water caustics (rendered at low resolution, upscaled) ----------
+const CW = 220; let CH = 124;
+const caus = document.createElement('canvas');
+const cctx = caus.getContext('2d');
+let img;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  // window size can be 0 while the page is still being laid out — never divide by 0
+  W = Math.max(innerWidth || document.documentElement.clientWidth || 0, 300);
+  H = Math.max(innerHeight || document.documentElement.clientHeight || 0, 300);
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  water.width = W; water.height = H;
+  CH = Math.min(400, Math.max(40, Math.round(CW * H / W) || 124));
+  caus.width = CW; caus.height = CH;
+  img = cctx.createImageData(CW, CH);
+}
+addEventListener('resize', resize);
+resize();
+
+const TAU = Math.PI * 2;
+function renderWater(t) {
+  const d = img.data;
+  const scale = 2.2 / CW;              // tile size control
+  const time = t * 0.45 + 23;
+  let k = 0;
+  for (let y = 0; y < CH; y++) {
+    for (let x = 0; x < CW; x++) {
+      let px = ((x * scale) * TAU) % TAU - 250;
+      let py = ((y * scale) * TAU) % TAU - 250;
+      let ix = px, iy = py, c = 1;
+      const inten = 0.005;
+      for (let n = 0; n < 4; n++) {
+        const t2 = time * (1 - 3.5 / (n + 1));
+        const nx = px + Math.cos(t2 - ix) + Math.sin(t2 + iy);
+        const ny = py + Math.sin(t2 - iy) + Math.cos(t2 + ix);
+        ix = nx; iy = ny;
+        const a = px / (Math.sin(ix + t2) / inten);
+        const b = py / (Math.cos(iy + t2) / inten);
+        c += 1 / Math.sqrt(a * a + b * b);
+      }
+      c /= 4;
+      c = 1.17 - Math.pow(c, 1.4);
+      let v = Math.pow(Math.abs(c), 8);
+      if (v > 1) v = 1;
+      // depth gradient + caustic highlight
+      const g = y / CH;
+      d[k++] = 18 + v * 190 + g * 6;
+      d[k++] = 150 + v * 100 - g * 18;
+      d[k++] = 200 + v * 55 - g * 20;
+      d[k++] = 255;
+    }
+  }
+  cctx.putImageData(img, 0, 0);
+  wctx.imageSmoothingEnabled = true;
+  wctx.imageSmoothingQuality = 'high';
+  wctx.drawImage(caus, 0, 0, W, H);
+  // soft vignette
+  const vg = wctx.createRadialGradient(W/2, H/2, Math.min(W,H)*0.3, W/2, H/2, Math.max(W,H)*0.75);
+  vg.addColorStop(0, 'rgba(0,30,60,0)');
+  vg.addColorStop(1, 'rgba(0,30,60,0.35)');
+  wctx.fillStyle = vg; wctx.fillRect(0, 0, W, H);
+}
+
+// ---------- Music: input + beat detection ----------
+const music = {
+  ctx: null, analyser: null, data: null, source: null, stream: null,
+  level: 0,        // smoothed loudness 0..1
+  bass: 0,         // instant bass 0..1
+  avgBass: 0,
+  pulse: 0,        // jumps to 1 on each beat, decays
+  hiPulse: 0, avgHi: 0, lastHi: 0,   // snare / hi-hat
+  beats: 0, lastBeat: 0, dir: 1,
+  // dancing while there is sound, or a beat was heard in the last 1.5 s
+  get active() { return !!this.source && (this.level > 0.02 || performance.now() - this.lastBeat < 1500); }
+};
+const audioEl = new Audio();
+audioEl.loop = true;
+const $ = id => document.getElementById(id);
+const statusEl = $('status'), playBtn = $('play'), micBtn = $('mic'), tabBtn = $('tab');
+
+function ensureCtx() {
+  if (!music.ctx) {
+    music.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    music.analyser = music.ctx.createAnalyser();
+    music.analyser.fftSize = 1024;
+    music.analyser.smoothingTimeConstant = 0.45;
+    music.data = new Uint8Array(music.analyser.frequencyBinCount);
+    music.fileNode = music.ctx.createMediaElementSource(audioEl);
+  }
+  music.ctx.resume();
+}
+function stopInputs() {
+  if (music.source && music.source !== music.fileNode) music.source.disconnect();
+  if (music.fileNode) { try { music.fileNode.disconnect(); } catch (e) {} }
+  if (music.stream) music.stream.getTracks().forEach(t => t.stop());
+  music.stream = null; music.source = null;
+  audioEl.pause();
+  micBtn.classList.remove('on'); tabBtn.classList.remove('on');
+  playBtn.hidden = true;
+}
+
+$('file').addEventListener('change', e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  ensureCtx(); stopInputs();
+  audioEl.src = URL.createObjectURL(f);
+  music.fileNode.connect(music.analyser);
+  music.fileNode.connect(music.ctx.destination);
+  music.source = music.fileNode;
+  audioEl.play();
+  playBtn.hidden = false; playBtn.textContent = '⏸';
+  statusEl.textContent = '🎶 ' + f.name.replace(/\.[^.]+$/, '');
+  e.target.value = '';
+});
+playBtn.addEventListener('click', () => {
+  if (audioEl.paused) { audioEl.play(); playBtn.textContent = '⏸'; }
+  else { audioEl.pause(); playBtn.textContent = '▶'; }
+});
+
+async function useStream(getter, btn, label) {
+  if (btn.classList.contains('on')) { stopInputs(); statusEl.textContent = 'شغّل أغنية والسمك هيرقص'; return; }
+  ensureCtx(); stopInputs();
+  try {
+    const stream = await getter();
+    if (!stream.getAudioTracks().length) {
+      stream.getTracks().forEach(t => t.stop());
+      statusEl.textContent = 'مفيش صوت — علّم على "مشاركة الصوت"';
+      return;
+    }
+    stream.getVideoTracks().forEach(t => t.stop());   // we only need the audio
+    music.stream = stream;
+    music.source = music.ctx.createMediaStreamSource(stream);
+    music.source.connect(music.analyser);             // not to speakers (avoid echo)
+    btn.classList.add('on');
+    statusEl.textContent = label;
+  } catch (err) {
+    statusEl.textContent = 'تم رفض الإذن أو مش متاح';
+  }
+}
+micBtn.addEventListener('click', () => useStream(
+  () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }),
+  micBtn, '🎤 بسمع الأغنية...'));
+tabBtn.addEventListener('click', () => useStream(
+  () => navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }),
+  tabBtn, '🔊 بسمع صوت التبويب...'));
+
+function analyse(now) {
+  if (!music.analyser || !music.source) {
+    music.level *= 0.95; music.pulse *= 0.9; music.hiPulse *= 0.8; return;
+  }
+  music.analyser.getByteFrequencyData(music.data);
+  const d = music.data;
+  let bass = 0, all = 0;
+  const bassBins = 8;                      // ~0-170 Hz
+  for (let i = 0; i < bassBins; i++) bass += d[i];
+  for (let i = 0; i < 200; i++) all += d[i];
+  bass /= bassBins * 255; all /= 200 * 255;
+  // snare / hi-hat energy (mid-high frequencies)
+  let hi = 0;
+  for (let i = 40; i < 140; i++) hi += d[i];
+  hi /= 100 * 255;
+  music.bass = bass;
+  music.level += (Math.min(1, all * 2.6) - music.level) * 0.25;
+  music.avgBass = music.avgBass * 0.92 + bass * 0.08;
+  music.avgHi = music.avgHi * 0.92 + hi * 0.08;
+  if (bass > music.avgBass * 1.08 && bass > 0.22 && now - music.lastBeat > 170) {
+    music.lastBeat = now;
+    music.pulse = 1;
+    music.beats++;
+    if (music.beats % 8 === 0) music.dir *= -1;      // flip spin direction every 8 beats
+    if (music.beats % 8 === 0) nextMove();          // new dance move every 8 beats
+    onBeat();
+  }
+  if (hi > music.avgHi * 1.15 && hi > 0.12 && now - music.lastHi > 120) {
+    music.lastHi = now;
+    music.hiPulse = 1;                               // quick shimmy on snares
+  }
+  music.pulse *= 0.84;
+  music.hiPulse *= 0.8;
+  $('meter').firstElementChild.style.width = (music.level * 100) + '%';
+}
+
+// ---------- Helpers ----------
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+function angDiff(a, b) { let d = b - a; while (d > Math.PI) d -= TAU; while (d < -Math.PI) d += TAU; return d; }
+
+// ---------- Koi ----------
+const PALETTES = [
+  { base: '#f7f3ec', spots: ['#e2381b', '#d9301a'] },              // Kohaku
+  { base: '#f7f3ec', spots: ['#e2381b', '#1a1a1a'] },              // Taisho Sanke
+  { base: '#f28a1c', spots: ['#f8f1e6'] },                         // Orange
+  { base: '#f6c22b', spots: ['#f9e9a8'] },                         // Yamabuki (yellow)
+  { base: '#1b1b1d', spots: ['#f5c02a', '#f7f3ec'] },              // Utsuri (black)
+  { base: '#e2471f', spots: ['#f7f3ec'] },                         // Red
+  { base: '#f7f3ec', spots: ['#f28a1c'] },
+];
+
+class Koi {
+  constructor() {
+    this.size = rand(13, 22);
+    this.baseSize = this.size;
+    this.slot = 0; this.idx = 0;
+    this.n = 12;
+    this.seg = this.size * 0.42;
+    this.x = rand(80, W - 80); this.y = rand(80, H - 80);
+    this.heading = rand(0, TAU);
+    this.speed = rand(0.7, 1.2);
+    this.baseSpeed = this.speed;
+    this.phase = rand(0, TAU);
+    this.wander = rand(0, 1000);
+    this.pts = [];
+    for (let i = 0; i < this.n; i++)
+      this.pts.push({ x: this.x - Math.cos(this.heading) * this.seg * i, y: this.y - Math.sin(this.heading) * this.seg * i });
+    const pal = pick(PALETTES);
+    this.base = pal.base;
+    this.spots = [];
+    const count = Math.floor(rand(2, 6));
+    for (let i = 0; i < count; i++)
+      this.spots.push({ t: rand(0.05, 0.75), side: rand(-0.8, 0.8), r: rand(0.35, 0.8), color: pick(pal.spots) });
+    this.finColor = pal.base === '#1b1b1d' ? 'rgba(40,40,45,0.55)' : 'rgba(255,250,240,0.55)';
+  }
+
+  width(t) { // body width profile (0=head,1=tail)
+    const s = Math.sin(Math.PI * Math.min(1, t * 0.95 + 0.1));
+    return this.size * 0.55 * Math.pow(s, 0.9) * (1 - t * 0.55);
+  }
+
+  update(dt, fish, foods) {
+    // wander
+    this.wander += 0.01 * dt;
+    let turn = (Math.sin(this.wander * 1.3) + Math.sin(this.wander * 0.47 + 2)) * 0.012;
+    let targetSpeed = this.baseSpeed;
+
+    // seek food
+    let best = null, bd = 1e9;
+    for (const f of foods) {
+      const d = Math.hypot(f.x - this.x, f.y - this.y);
+      if (d < bd && d < 420) { bd = d; best = f; }
+    }
+    if (best) {
+      const a = Math.atan2(best.y - this.y, best.x - this.x);
+      turn += angDiff(this.heading, a) * 0.07;
+      targetSpeed = 2.3;
+      if (bd < this.size * 0.7) { best.eaten = true; }
+    }
+
+    // ---- dance to the music ----
+    const dancing = music.active && !best;
+    if (dancing) {
+      const tg = danceTarget(this);
+      const dx = tg.x - this.x, dy = tg.y - this.y, dist = Math.hypot(dx, dy);
+      const a = Math.atan2(dy, dx);
+      turn = angDiff(this.heading, a) * 0.18 + Math.sin(this.wander * 3) * 0.01;
+      targetSpeed = Math.min(6, 1 + dist * 0.055) + music.level * 1.8 + music.pulse * 2.5;
+    }
+
+    // flee mouse when it moves fast nearby
+    if (mouse.active && !dancing) {
+      const d = Math.hypot(mouse.x - this.x, mouse.y - this.y);
+      if (d < 110 && mouse.speed > 6) {
+        const a = Math.atan2(this.y - mouse.y, this.x - mouse.x);
+        turn += angDiff(this.heading, a) * 0.15;
+        targetSpeed = 3.6;
+      }
+    }
+
+    // ripple scare
+    for (const r of ripples) {
+      if (r.age > 8) continue;
+      const d = Math.hypot(r.x - this.x, r.y - this.y);
+      if (d < 70 && !foods.length) targetSpeed = 3;
+    }
+
+    // separation
+    for (const o of fish) {
+      if (o === this) continue;
+      const dx = this.x - o.x, dy = this.y - o.y, d = Math.hypot(dx, dy);
+      if (d < this.size * 2.2 && d > 0) {
+        turn += angDiff(this.heading, Math.atan2(dy, dx)) * 0.02;
+      }
+    }
+
+    // stay in bounds
+    const m = 70;
+    if (this.x < m || this.x > W - m || this.y < m || this.y > H - m) {
+      const a = Math.atan2(H / 2 - this.y, W / 2 - this.x);
+      turn += angDiff(this.heading, a) * 0.05;
+    }
+
+    const maxTurn = dancing ? 0.18 : 0.08;
+    turn = Math.max(-maxTurn, Math.min(maxTurn, turn));
+    this.heading += turn * dt;
+    this.speed += (targetSpeed - this.speed) * (dancing ? 0.12 : 0.04) * dt;
+
+    // swimming wiggle (stronger and faster with the music, shimmy on snares)
+    this.phase += (0.12 + this.speed * 0.075 + music.level * 0.45 + music.hiPulse * 0.5) * dt;
+    const amp = 0.18 + this.speed * 0.04 + music.level * 0.35 + music.pulse * 0.38 + music.hiPulse * 0.2;
+    const dir = this.heading + Math.sin(this.phase) * Math.min(1, amp);
+    // "hop" on every beat
+    this.size = this.baseSize * (1 + music.pulse * 0.25);
+    this.x += Math.cos(dir) * this.speed * dt;
+    this.y += Math.sin(dir) * this.speed * dt;
+
+    // spine follow
+    this.pts[0].x = this.x; this.pts[0].y = this.y;
+    for (let i = 1; i < this.n; i++) {
+      const p = this.pts[i], q = this.pts[i - 1];
+      const a = Math.atan2(p.y - q.y, p.x - q.x);
+      p.x = q.x + Math.cos(a) * this.seg;
+      p.y = q.y + Math.sin(a) * this.seg;
+    }
+  }
+
+  angleAt(i) {
+    const a = this.pts[Math.max(0, i - 1)], b = this.pts[Math.min(this.n - 1, i + 1)];
+    return Math.atan2(a.y - b.y, a.x - b.x);
+  }
+
+  bodyPath(c, ox = 0, oy = 0) {
+    const L = [], R = [];
+    for (let i = 0; i < this.n; i++) {
+      const t = i / (this.n - 1);
+      const a = this.angleAt(i), w = this.width(t);
+      const p = this.pts[i];
+      L.push([p.x + Math.cos(a + Math.PI / 2) * w + ox, p.y + Math.sin(a + Math.PI / 2) * w + oy]);
+      R.push([p.x + Math.cos(a - Math.PI / 2) * w + ox, p.y + Math.sin(a - Math.PI / 2) * w + oy]);
+    }
+    const h = this.pts[0], ha = this.angleAt(0);
+    c.beginPath();
+    c.moveTo(L[0][0], L[0][1]);
+    // rounded head
+    c.quadraticCurveTo(h.x + Math.cos(ha) * this.size * 0.75 + ox, h.y + Math.sin(ha) * this.size * 0.75 + oy, R[0][0], R[0][1]);
+    for (let i = 1; i < this.n; i++) {
+      const m = [(R[i - 1][0] + R[i][0]) / 2, (R[i - 1][1] + R[i][1]) / 2];
+      c.quadraticCurveTo(R[i - 1][0], R[i - 1][1], m[0], m[1]);
+    }
+    c.lineTo(R[this.n - 1][0], R[this.n - 1][1]);
+    c.lineTo(L[this.n - 1][0], L[this.n - 1][1]);
+    for (let i = this.n - 2; i >= 0; i--) {
+      const m = [(L[i + 1][0] + L[i][0]) / 2, (L[i + 1][1] + L[i][1]) / 2];
+      c.quadraticCurveTo(L[i + 1][0], L[i + 1][1], m[0], m[1]);
+    }
+    c.closePath();
+  }
+
+  drawFins(c, ox = 0, oy = 0, shadow = false) {
+    const s = this.size;
+    c.fillStyle = shadow ? 'rgba(0,40,70,0.22)' : this.finColor;
+    // pectoral fins
+    const pi = 2, p = this.pts[pi], a = this.angleAt(pi);
+    const flap = Math.sin(this.phase * 1.3) * 0.35;
+    for (const side of [1, -1]) {
+      c.save();
+      c.translate(p.x + Math.cos(a + side * Math.PI / 2) * this.width(pi / (this.n - 1)) * 0.8 + ox,
+                  p.y + Math.sin(a + side * Math.PI / 2) * this.width(pi / (this.n - 1)) * 0.8 + oy);
+      c.rotate(a + side * (2.3 + flap));
+      c.beginPath();
+      c.ellipse(s * 0.45, 0, s * 0.5, s * 0.22, 0, 0, TAU);
+      c.fill();
+      c.restore();
+    }
+    // tail fin
+    const tp = this.pts[this.n - 1], ta = this.angleAt(this.n - 1) + Math.PI;
+    const sway = Math.sin(this.phase - 1.4) * 0.4;
+    c.save();
+    c.translate(tp.x + ox, tp.y + oy);
+    c.rotate(ta + sway);
+    c.beginPath();
+    c.moveTo(-s * 0.1, 0);
+    c.quadraticCurveTo(s * 0.6, -s * 0.15, s * 1.15, -s * 0.6);
+    c.quadraticCurveTo(s * 0.85, 0, s * 1.15, s * 0.6);
+    c.quadraticCurveTo(s * 0.6, s * 0.15, -s * 0.1, 0);
+    c.fill();
+    c.restore();
+    // dorsal fin hint
+    if (!shadow) {
+      c.strokeStyle = this.finColor; c.lineWidth = s * 0.12; c.lineCap = 'round';
+      c.beginPath();
+      for (let i = 3; i <= 7; i++) {
+        const q = this.pts[i];
+        i === 3 ? c.moveTo(q.x, q.y) : c.lineTo(q.x, q.y);
+      }
+      c.stroke();
+    }
+  }
+
+  drawShadow(c) {
+    const o = this.size * 0.9;
+    this.drawFins(c, o, o * 1.2, true);
+    this.bodyPath(c, o, o * 1.2);
+    c.fillStyle = 'rgba(0,40,70,0.25)';
+    c.fill();
+  }
+
+  draw(c) {
+    this.drawFins(c);
+    c.save();
+    this.bodyPath(c);
+    c.fillStyle = this.base;
+    c.fill();
+    c.clip();
+    for (const sp of this.spots) {
+      const fi = sp.t * (this.n - 1), i = Math.floor(fi);
+      const p = this.pts[i], a = this.angleAt(i);
+      const off = sp.side * this.width(sp.t);
+      c.fillStyle = sp.color;
+      c.beginPath();
+      c.ellipse(p.x + Math.cos(a + Math.PI / 2) * off, p.y + Math.sin(a + Math.PI / 2) * off,
+                this.size * sp.r, this.size * sp.r * 0.75, a, 0, TAU);
+      c.fill();
+    }
+    // subtle shading along the spine
+    const h = this.pts[0], tl = this.pts[this.n - 1];
+    const g = c.createLinearGradient(h.x, h.y, tl.x, tl.y);
+    g.addColorStop(0, 'rgba(255,255,255,0.15)');
+    g.addColorStop(1, 'rgba(0,0,0,0.12)');
+    c.fillStyle = g;
+    c.fillRect(Math.min(h.x, tl.x) - 40, Math.min(h.y, tl.y) - 40, Math.abs(h.x - tl.x) + 80, Math.abs(h.y - tl.y) + 80);
+    c.restore();
+    // eyes
+    const a0 = this.angleAt(0);
+    c.fillStyle = '#111';
+    for (const side of [1, -1]) {
+      c.beginPath();
+      c.arc(h.x + Math.cos(a0) * this.size * 0.25 + Math.cos(a0 + side * Math.PI / 2) * this.size * 0.3,
+            h.y + Math.sin(a0) * this.size * 0.25 + Math.sin(a0 + side * Math.PI / 2) * this.size * 0.3,
+            this.size * 0.07, 0, TAU);
+      c.fill();
+    }
+  }
+}
+
+// ---------- Dance choreography ----------
+let danceAngle = 0, danceT = 0;
+// every move: name shown on screen + function returning the target point for a fish
+const MOVES = [
+  { name: 'دايرة', fn: (k, c) => polar(c, k.slot + c.a, c.R) },
+  { name: 'دايرتين عكس بعض', fn: (k, c) => {
+      const inner = k.idx % 2 === 0;
+      return polar(c, k.slot + c.a * (inner ? 1.6 : -1.1), c.R * (inner ? 0.45 : 1.05));
+  } },
+  { name: 'رقم 8', fn: (k, c) => {
+      const s = k.slot + c.a * 0.9;
+      return { x: c.cx + Math.sin(s) * c.R * 1.6, y: c.cy + Math.sin(s * 2) * c.R * 0.65 };
+  } },
+  { name: 'وردة', fn: (k, c) => {
+      const a = k.slot + c.a;
+      return polar(c, a, c.R * (0.7 + 0.4 * Math.sin(a * 3 + danceT * 4)));
+  } },
+  { name: 'نجمة', fn: (k, c) => {
+      const a = k.slot + c.a * 0.7;
+      return polar(c, a, c.R * (0.55 + 0.55 * Math.abs(Math.cos(a * 2.5))));
+  } },
+  { name: 'انفجار مع الإيقاع', fn: (k, c) => {   // in / out on every beat
+      const out = music.beats % 2 === 0;
+      return polar(c, k.slot + c.a * 0.5, c.R * (out ? 1.25 : 0.25));
+  } },
+  { name: 'لفّة حوالين نفسها', fn: (k, c) => {   // each fish twirls around its own spot
+      const n = fish.length, cols = Math.ceil(Math.sqrt(n * W / H));
+      const rows = Math.ceil(n / cols);
+      const gx = (k.idx % cols + 0.5) * W / cols, gy = (Math.floor(k.idx / cols) + 0.5) * H / rows;
+      const a = c.a * 2.2 + k.idx;
+      return { x: gx + Math.cos(a) * 45, y: gy + Math.sin(a) * 45 };
+  } },
+  { name: 'موجة', fn: (k, c) => {                // a travelling sine-wave line
+      const t = (k.idx + 0.5) / fish.length;
+      const x = W * 0.12 + t * W * 0.76;
+      return { x, y: c.cy + Math.sin(t * TAU * 1.5 + c.a * 2.5) * c.R * 0.8 };
+  } },
+  { name: 'حلزونة', fn: (k, c) => {
+      const t = (k.idx + 1) / fish.length;
+      return polar(c, t * TAU * 2 + c.a * 1.3, c.R * (0.15 + t * 1.05));
+  } },
+  { name: 'قلب', fn: (k, c) => {
+      const s = k.slot + c.a * 0.6, sc = c.R / 14;
+      return { x: c.cx + 16 * Math.pow(Math.sin(s), 3) * sc,
+               y: c.cy - (13 * Math.cos(s) - 5 * Math.cos(2 * s) - 2 * Math.cos(3 * s) - Math.cos(4 * s)) * sc };
+  } },
+  { name: 'زيجزاج', fn: (k, c) => {               // two lines crossing up and down
+      const left = k.idx % 2 === 0, t = Math.floor(k.idx / 2) / Math.ceil(fish.length / 2);
+      const y = ((t + c.a * 0.08 * (left ? 1 : -1)) % 1 + 1) % 1;
+      const zig = Math.sin(y * TAU * 3) * 60;
+      return { x: c.cx + (left ? -c.R * 0.5 : c.R * 0.5) + zig, y: H * 0.12 + y * H * 0.76 };
+  } },
+  { name: 'مطاردة', fn: (k, c) => {               // conga line on a lissajous curve
+      const s = c.a * 0.8 - k.idx * 0.32;
+      return { x: c.cx + Math.sin(s * 1.5) * c.R * 1.5, y: c.cy + Math.sin(s * 2 + 0.6) * c.R * 0.9 };
+  } },
+];
+let moveIdx = 0;
+const moveEl = document.createElement('span');
+moveEl.style.cssText = 'font-size:13px;font-weight:700;color:#ffd3e6';
+document.getElementById('panel').appendChild(moveEl);
+function nextMove() {
+  let n;
+  do { n = Math.floor(Math.random() * MOVES.length); } while (n === moveIdx);
+  moveIdx = n;
+}
+function polar(c, a, r) { return { x: c.cx + Math.cos(a) * r, y: c.cy + Math.sin(a) * r }; }
+function danceTarget(k) {
+  const c = {
+    cx: W / 2, cy: H / 2,
+    R: Math.min(W, H) * 0.32 * (1 + music.pulse * 0.22),
+    a: danceAngle * music.dir,
+  };
+  return MOVES[moveIdx].fn(k, c);
+}
+function onBeat() {
+  // splash rings from dancers on each beat (more when it's loud)
+  const n = 2 + Math.round(music.level * 4);
+  for (let i = 0; i < n && fish.length; i++) {
+    const k = pick(fish);
+    addRipple(k.x, k.y, 45 + music.level * 60);
+  }
+  if (music.beats % 4 === 0) addRipple(W / 2, H / 2, Math.min(W, H) * 0.45);
+}
+
+// ---------- Lily pads ----------
+class Pad {
+  constructor() {
+    this.r = rand(22, 42);
+    this.x = rand(this.r, W - this.r); this.y = rand(this.r, H - this.r);
+    this.rot = rand(0, TAU);
+    this.vr = rand(-0.0015, 0.0015);
+    this.vx = rand(-0.08, 0.08); this.vy = rand(-0.08, 0.08);
+    this.notch = rand(0.35, 0.55);
+    this.flower = Math.random() < 0.5;
+    this.shade = pick(['#5aa53a', '#4e9a33', '#66b043']);
+    this.bob = rand(0, TAU);
+  }
+  update(dt) {
+    this.rot += this.vr * dt;
+    this.x += this.vx * dt; this.y += this.vy * dt;
+    this.bob += 0.02 * dt;
+    if (this.x < -this.r) this.x = W + this.r; if (this.x > W + this.r) this.x = -this.r;
+    if (this.y < -this.r) this.y = H + this.r; if (this.y > H + this.r) this.y = -this.r;
+    // nudged by ripples
+    for (const rp of ripples) {
+      const d = Math.hypot(this.x - rp.x, this.y - rp.y);
+      if (Math.abs(d - rp.r) < 12 && d > 0) {
+        this.x += (this.x - rp.x) / d * 0.3 * rp.alpha;
+        this.y += (this.y - rp.y) / d * 0.3 * rp.alpha;
+      }
+    }
+  }
+  shape(c) {
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.arc(0, 0, this.r, this.notch / 2, TAU - this.notch / 2);
+    c.closePath();
+  }
+  draw(c) {
+    const s = 1 + Math.sin(this.bob) * 0.015 + music.pulse * 0.08;
+    c.save();
+    c.translate(this.x + 6, this.y + 8); c.rotate(this.rot); c.scale(s, s);
+    this.shape(c); c.fillStyle = 'rgba(0,40,60,0.28)'; c.fill();
+    c.restore();
+
+    c.save();
+    c.translate(this.x, this.y); c.rotate(this.rot); c.scale(s, s);
+    this.shape(c);
+    const g = c.createRadialGradient(-this.r * 0.2, -this.r * 0.2, 2, 0, 0, this.r);
+    g.addColorStop(0, '#8fd060'); g.addColorStop(1, this.shade);
+    c.fillStyle = g; c.fill();
+    c.strokeStyle = 'rgba(30,80,20,0.6)'; c.lineWidth = 1.5; c.stroke();
+    // veins
+    c.strokeStyle = 'rgba(40,100,30,0.35)'; c.lineWidth = 1;
+    for (let i = 0; i < 9; i++) {
+      const a = this.notch / 2 + (TAU - this.notch) * (i + 0.5) / 9;
+      c.beginPath(); c.moveTo(0, 0); c.lineTo(Math.cos(a) * this.r * 0.9, Math.sin(a) * this.r * 0.9); c.stroke();
+    }
+    c.restore();
+
+    if (this.flower) {
+      c.save();
+      c.translate(this.x + Math.cos(this.rot + Math.PI) * this.r * 0.25, this.y + Math.sin(this.rot + Math.PI) * this.r * 0.25);
+      c.rotate(this.rot * 2);
+      for (let layer = 0; layer < 2; layer++) {
+        const pr = this.r * (layer ? 0.32 : 0.45);
+        c.fillStyle = layer ? '#ffd3e6' : '#f48fb8';
+        for (let i = 0; i < 8; i++) {
+          c.save(); c.rotate(i * TAU / 8 + layer * 0.4);
+          c.beginPath(); c.ellipse(pr * 0.55, 0, pr * 0.55, pr * 0.22, 0, 0, TAU); c.fill();
+          c.restore();
+        }
+      }
+      c.fillStyle = '#ffd23f';
+      c.beginPath(); c.arc(0, 0, this.r * 0.1, 0, TAU); c.fill();
+      c.restore();
+    }
+  }
+}
+
+// ---------- Ripples & food ----------
+const ripples = [];
+const foods = [];
+function addRipple(x, y, max = 90) { ripples.push({ x, y, r: 2, max, age: 0, alpha: 1 }); }
+
+const mouse = { x: 0, y: 0, px: 0, py: 0, speed: 0, active: false };
+function pointer(e) {
+  const p = e.touches ? e.touches[0] : e;
+  mouse.x = p.clientX; mouse.y = p.clientY; mouse.active = true;
+}
+addEventListener('mousemove', pointer);
+addEventListener('touchmove', pointer, { passive: true });
+addEventListener('mouseleave', () => mouse.active = false);
+
+const hint = document.getElementById('hint');
+function drop(e) {
+  const p = e.changedTouches ? e.changedTouches[0] : e;
+  const x = p.clientX, y = p.clientY;
+  addRipple(x, y, 110);
+  setTimeout(() => addRipple(x, y, 70), 180);
+  for (let i = 0; i < 6; i++) foods.push({ x: x + rand(-18, 18), y: y + rand(-18, 18), life: 900, s: rand(2, 3.2) });
+  hint.style.opacity = 0;
+}
+cv.addEventListener('click', drop);
+cv.addEventListener('touchend', drop);
+
+// ---------- Scene ----------
+let fish = [], pads = [];
+function init() {
+  const area = W * H;
+  const fishCount = Math.max(7, Math.min(16, Math.round(area / 90000)));
+  const padCount = Math.max(4, Math.min(10, Math.round(area / 180000)));
+  fish = Array.from({ length: fishCount }, () => new Koi());
+  fish.forEach((k, i) => { k.idx = i; k.slot = i / fishCount * TAU; });
+  pads = Array.from({ length: padCount }, () => new Pad());
+}
+init();
+
+let last = performance.now(), frame = 0, waterTime = 0;
+function loop(now) {
+  const dt = Math.min(3, (now - last) / 16.67);
+  last = now; frame++;
+  const t = now / 1000;
+
+  mouse.speed = Math.hypot(mouse.x - mouse.px, mouse.y - mouse.py);
+  mouse.px = mouse.x; mouse.py = mouse.y;
+
+  analyse(now);
+  moveEl.textContent = music.active ? '💃 ' + MOVES[moveIdx].name : '';
+  danceT += dt / 60;
+  danceAngle += (0.009 + music.level * 0.025 + music.pulse * 0.03) * dt;
+  waterTime += dt / 60 * (1 + music.level * 2.5);
+
+  if (frame % 2 === 0) renderWater(waterTime);
+
+  ctx.clearRect(0, 0, W, H);
+
+  // food
+  for (let i = foods.length - 1; i >= 0; i--) {
+    const f = foods[i];
+    f.life -= dt;
+    if (f.eaten || f.life <= 0) { if (f.eaten) addRipple(f.x, f.y, 25); foods.splice(i, 1); continue; }
+    ctx.fillStyle = 'rgba(0,40,60,0.25)';
+    ctx.beginPath(); ctx.arc(f.x + 2, f.y + 3, f.s, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#c98a3e';
+    ctx.beginPath(); ctx.arc(f.x, f.y, f.s, 0, TAU); ctx.fill();
+  }
+
+  for (const k of fish) k.update(dt, fish, foods);
+  for (const k of fish) k.drawShadow(ctx);
+  for (const k of fish) k.draw(ctx);
+
+  // ripples
+  for (let i = ripples.length - 1; i >= 0; i--) {
+    const r = ripples[i];
+    r.age += dt; r.r += 1.6 * dt; r.alpha = 1 - r.r / r.max;
+    if (r.alpha <= 0) { ripples.splice(i, 1); continue; }
+    ctx.strokeStyle = `rgba(255,255,255,${r.alpha * 0.6})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = `rgba(255,255,255,${r.alpha * 0.25})`;
+    ctx.beginPath(); ctx.arc(r.x, r.y, r.r * 0.65, 0, TAU); ctx.stroke();
+  }
+
+  for (const p of pads) { p.update(dt); p.draw(ctx); }
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+addEventListener('resize', () => { fish.forEach(f => { f.x = Math.min(f.x, W - 60); f.y = Math.min(f.y, H - 60); }); });
+</script>
+</body>
+</html>
